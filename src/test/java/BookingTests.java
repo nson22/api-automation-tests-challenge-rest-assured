@@ -3,99 +3,231 @@ import Entities.BookingDates;
 import Entities.User;
 import com.github.javafaker.Faker;
 import io.restassured.RestAssured;
+import io.restassured.builder.RequestSpecBuilder;
 import io.restassured.filter.log.ErrorLoggingFilter;
 import io.restassured.filter.log.RequestLoggingFilter;
 import io.restassured.filter.log.ResponseLoggingFilter;
 import io.restassured.http.ContentType;
-import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.LogConfig.logConfig;
-import static io.restassured.module.jsv.JsonSchemaValidator.*;
-import static org.hamcrest.Matchers.*;
+import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchemaInClasspath;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
 
 public class BookingTests {
-    public static Faker faker;
-    private static RequestSpecification request;
-    private static Booking booking;
-    private static BookingDates bookingDates;
-    private static User user;
+	private static RequestSpecification request;
 
-    @BeforeAll
-    public static void Setup(){
-        RestAssured.baseURI = "https://restful-booker.herokuapp.com";
-        faker = new Faker();
-        user = new User(faker.name().username(),
-                faker.name().firstName(),
-                faker.name().lastName(),
-                faker.internet().safeEmailAddress(),
-                faker.internet().password(8,10),
-                faker.phoneNumber().toString());
+	@BeforeAll
+	public static void setup() {
+		RestAssured.baseURI = "https://restful-booker.herokuapp.com";
+		RestAssured.filters(new RequestLoggingFilter(), new ResponseLoggingFilter(), new ErrorLoggingFilter());
 
-        bookingDates = new BookingDates("2018-01-02", "2018-01-03");
-        booking = new Booking(user.getFirstName(), user.getLastName(),
-                (float)faker.number().randomDouble(2, 50, 100000),
-                true,bookingDates,
-                "");
-        RestAssured.filters(new RequestLoggingFilter(),new ResponseLoggingFilter(), new ErrorLoggingFilter());
-    }
+		request = new RequestSpecBuilder()
+				.setContentType(ContentType.JSON)
+				.setConfig(RestAssured.config()
+						.logConfig(logConfig()
+								.enableLoggingOfRequestAndResponseIfValidationFails()))
+				.build();
+	}
 
-    @BeforeEach
-    void setRequest(){
-        request = given().config(RestAssured.config().logConfig(logConfig().enableLoggingOfRequestAndResponseIfValidationFails()))
-                .contentType(ContentType.JSON)
-                .auth().basic("admin", "password123");
-    }
+	@Test
+	public void healthCheck() {
+		given()
+				.spec(request)
+				.when()
+				.get("/ping")
+				.then()
+				.assertThat()
+				.statusCode(201);
+	}
 
-    @Test
-    public void getAllBookingsById_returnOk(){
-            Response response = request
-                                    .when()
-                                        .get("/booking")
-                                    .then()
-                                        .extract()
-                                        .response();
+	@Test
+	public void createToken() {
+		Map<String, String> credentials = new HashMap<>();
+		credentials.put("username", "admin");
+		credentials.put("password", "password123");
 
+		given()
+				.spec(request)
+				.body(credentials)
+				.when()
+				.post("/auth")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body(matchesJsonSchemaInClasspath("authResponseSchema.json"));
+	}
 
-        Assertions.assertNotNull(response);
-        Assertions.assertEquals(200, response.statusCode());
-    }
+	@Test
+	public void createBooking() {
+		Booking novaReserva = generateNewRandomBooking();
 
-    @Test
-    public void  getAllBookingsByUserFirstName_BookingExists_returnOk(){
-                    request
-                        .when()
-                            .queryParam("firstName", "Carol")
-                            .get("/booking")
-                        .then()
-                            .assertThat()
-                            .statusCode(200)
-                            .contentType(ContentType.JSON)
-                        .and()
-                        .body("results", hasSize(greaterThan(0)));
+		given()
+				.spec(request)
+				.body(novaReserva)
+				.when()
+				.post("/booking")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body(matchesJsonSchemaInClasspath("createBookingResponseSchema.json"));
+	}
 
-    }
+	@Test
+	public void getAllBookingsById() {
+		given()
+				.spec(request)
+				.when()
+				.get("/booking")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.contentType(ContentType.JSON)
+				.body(matchesJsonSchemaInClasspath("getBookingByIdsSchema.json"))
+				.body("size()", greaterThan(0));
+	}
 
-    @Test
-    public void  CreateBooking_WithValidData_returnOk(){
+	@Test
+	public void getAllBookingsByNames() {
+		Booking novaReserva = generateNewRandomBooking();
 
-        Booking test = booking;
-        given().config(RestAssured.config().logConfig(logConfig().enableLoggingOfRequestAndResponseIfValidationFails()))
-                    .contentType(ContentType.JSON)
-                        .when()
-                        .body(booking)
-                        .post("/booking")
-                        .then()
-                        .body(matchesJsonSchemaInClasspath("createBookingRequestSchema.json"))
-                        .and()
-                        .assertThat()
-                        .statusCode(200)
-                        .contentType(ContentType.JSON).and().time(lessThan(2000L));
+		Integer id = given()
+				.spec(request)
+				.body(novaReserva)
+				.when()
+				.post("/booking")
+				.then()
+				.statusCode(200)
+				.extract()
+				.path("bookingid");
 
+		given()
+				.spec(request)
+				.queryParam("firstname", novaReserva.getFirstname())
+				.queryParam("lastname", novaReserva.getLastname())
+				.when()
+				.get("/booking")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body("size()", greaterThan(0))
+				.body("bookingid", hasItem(id));
+	}
 
+	@Test
+	public void getAllBookingsByDates() {
+		Booking novaReserva = generateNewRandomBooking();
 
-    }
+		given()
+				.spec(request)
+				.queryParam("checkin", "2018-01-01")
+				.queryParam("checkout", novaReserva.getBookingdates().getCheckout())
+				.when()
+				.get("/booking")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body("size()", greaterThan(0));
+	}
 
+	@Test
+	public void updateBooking() {
+		String token = generateToken();
+		int bookingId = generateNewBooking();
+		Booking bookingAtualizado = generateNewRandomBooking();
+
+		given()
+				.spec(request)
+				.header("Cookie", "token=" + token)
+				.header("Accept", "application/json")
+				.pathParam("id", bookingId)
+				.body(bookingAtualizado)
+				.when()
+				.put("/booking/{id}")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body(matchesJsonSchemaInClasspath("updateBookingResponseSchema.json"));
+	}
+
+	@Test
+	public void updatePartialBooking() {
+		String token = generateToken();
+		int bookingId = generateNewBooking();
+		Booking bookingUpadated = generateNewRandomBooking();
+
+		given()
+				.spec(request)
+				.header("Cookie", "token=" + token)
+				.header("Accept", "application/json")
+				.pathParam("id", bookingId)
+				.body(bookingUpadated)
+				.when()
+				.put("/booking/{id}")
+				.then()
+				.assertThat()
+				.statusCode(200)
+				.body(matchesJsonSchemaInClasspath("updateBookingResponseSchema.json"));
+	}
+
+	@Test
+	public void deleteBooking() {
+		String token = generateToken();
+		int bookingId = generateNewBooking();
+		Booking bookingAtualizado = generateNewRandomBooking();
+
+		given()
+				.spec(request)
+				.header("Cookie", "token=" + token)
+				.header("Accept", "application/json")
+				.pathParam("id", bookingId)
+				.body(bookingAtualizado)
+				.when()
+				.delete("/booking/{id}")
+				.then()
+				.assertThat()
+				.statusCode(201);
+	}
+
+	private static String generateToken() {
+		Map<String, String> credentials = Map.of("username", "admin", "password", "password123");
+		return given().spec(request).body(credentials)
+				.when().post("/auth")
+				.then().statusCode(200).extract().path("token");
+	}
+
+	private static int generateNewBooking() {
+		Booking novaReserva = generateNewRandomBooking();
+		return given().spec(request).body(novaReserva)
+				.when().post("/booking")
+				.then().statusCode(200).extract().path("bookingid");
+	}
+
+	private static Booking generateNewRandomBooking() {
+		Faker faker = new Faker();
+
+		User user = new User(
+				faker.name().username(),
+				faker.name().firstName().replace("'", ""),
+				faker.name().lastName().replace("'", ""),
+				faker.internet().safeEmailAddress(),
+				faker.internet().password(8, 10),
+				faker.phoneNumber().cellPhone());
+
+		BookingDates bookingDates = new BookingDates("2018-01-02", "2018-01-03");
+
+		return new Booking(
+				user,
+				(float) faker.number().randomDouble(2, 50, 100000),
+				true,
+				bookingDates,
+				"Breakfast");
+	}
 }
